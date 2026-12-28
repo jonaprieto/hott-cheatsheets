@@ -1,0 +1,43 @@
+name: Contributor checks
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Contributor safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan incoming commits for credentials
+        working-directory: ${{ runner.temp }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          curl --retry 3 -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o scanner.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scanner.tar.gz' | sha256sum -c -
+          tar -xzf scanner.tar.gz gitleaks
+          ./gitleaks git --redact=100 --ignore-gitleaks-allow --gitleaks-ignore-path=/dev/null --log-opts="$BASE..HEAD" "$GITHUB_WORKSPACE"
+      - name: Check incoming files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          python3 -I - <<'PY'
+          import os, pathlib, subprocess
+          names = subprocess.check_output(['git','diff','--name-only','--diff-filter=ACMR','-z',os.environ['BASE'],'HEAD'])
+          for name in names.split(b'\0'):
+              if not name:
+                  continue
+              path = pathlib.Path(os.fsdecode(name))
+              if path.is_symlink() or not path.is_file():
+                  continue
+              if path.name in ('.env', '.npmrc.local', 'id_rsa', 'id_ed25519'):
+                  raise SystemExit('Remove local credential files from this change')
+              if path.stat().st_size < 100_000_000 and b'-----BEGIN OPENSSH ' + b'PRIVATE KEY-----' in path.read_bytes():
+                  raise SystemExit('Remove private key material from this change')
+          PY
